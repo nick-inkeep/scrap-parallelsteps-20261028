@@ -1,0 +1,63 @@
+name: env-probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  plain:
+    runs-on: ubuntu-24.04
+    environment: probe-env
+    steps:
+      - name: Report which value this job received
+        env:
+          V: ${{ secrets.PROBE_VALUE }}
+        run: |
+          h=$(printf '%s' "$V" | sha256sum | cut -d' ' -f1)
+          case "$h" in
+            b6eb25a4c8c8a80da45cca9e6608d76ac68f43b2748db5d517ecf329bad15a3e) r=environment ;;
+            8eed6c96841a8424253fae32cdb44fbeab63a256955b3b6c3fb96142b996e7b5) r=repository ;;
+            e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855) r=empty ;;
+            *) r=other ;;
+          esac
+          echo "::notice title=probe plain::received=$r ref=$GITHUB_REF"
+          echo "received=$r ref=$GITHUB_REF"
+
+  nodeploy:
+    runs-on: ubuntu-24.04
+    environment:
+      name: probe-env
+      deployment: false
+    steps:
+      - name: Report which value this job received
+        env:
+          V: ${{ secrets.PROBE_VALUE }}
+        run: |
+          h=$(printf '%s' "$V" | sha256sum | cut -d' ' -f1)
+          case "$h" in
+            b6eb25a4c8c8a80da45cca9e6608d76ac68f43b2748db5d517ecf329bad15a3e) r=environment ;;
+            8eed6c96841a8424253fae32cdb44fbeab63a256955b3b6c3fb96142b996e7b5) r=repository ;;
+            e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855) r=empty ;;
+            *) r=other ;;
+          esac
+          echo "::notice title=probe nodeploy::received=$r ref=$GITHUB_REF"
+          echo "received=$r ref=$GITHUB_REF"
+
+  control:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Report which value this job received
+        env:
+          V: ${{ secrets.PROBE_VALUE }}
+        run: |
+          h=$(printf '%s' "$V" | sha256sum | cut -d' ' -f1)
+          case "$h" in
+            b6eb25a4c8c8a80da45cca9e6608d76ac68f43b2748db5d517ecf329bad15a3e) r=environment ;;
+            8eed6c96841a8424253fae32cdb44fbeab63a256955b3b6c3fb96142b996e7b5) r=repository ;;
+            e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855) r=empty ;;
+            *) r=other ;;
+          esac
+          echo "::notice title=probe control::received=$r ref=$GITHUB_REF"
+          echo "received=$r ref=$GITHUB_REF"

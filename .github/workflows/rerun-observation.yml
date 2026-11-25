@@ -1,0 +1,197 @@
+name: rerun-observation
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: Scenario label
+        required: true
+        type: choice
+        options:
+          - a
+          - b
+          - c
+          - d
+          - e
+          - f
+          - control
+      enable_skip:
+        description: Enable the conditional skip probe
+        required: true
+        type: choice
+        default: 'false'
+        options:
+          - 'false'
+          - 'true'
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  flaky:
+    runs-on: ubuntu-latest
+    outputs:
+      value: ${{ steps.emit.outputs.value }}
+    steps:
+      - name: Report first or later attempt
+        run: echo "flaky attempt $GITHUB_RUN_ATTEMPT"
+      - name: Fail only on the first attempt
+        if: ${{ github.run_attempt == 1 }}
+        run: exit 1
+      - name: Emit output on a passing attempt
+        id: emit
+        if: ${{ github.run_attempt > 1 }}
+        run: echo "value=flaky-output-attempt-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+  green:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "green attempt $GITHUB_RUN_ATTEMPT"
+
+  outputter:
+    runs-on: ubuntu-latest
+    outputs:
+      value: ${{ steps.emit.outputs.value }}
+    steps:
+      - id: emit
+        run: echo "value=outputter-attempt-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+  timeout_job:
+    if: ${{ inputs.scenario == 'b' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - name: Stall on attempt one
+        run: |
+          if [ "$GITHUB_RUN_ATTEMPT" -eq 1 ]; then
+            echo 'timeout job sleeping on attempt 1'
+            sleep 90
+          else
+            echo "timeout job passed on attempt $GITHUB_RUN_ATTEMPT"
+          fi
+
+  cancel_holder:
+    if: ${{ inputs.scenario == 'c' || inputs.scenario == 'd' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Hold the run for external cancellation
+        run: |
+          if [ "$GITHUB_RUN_ATTEMPT" -eq 1 ]; then
+            echo 'cancel holder sleeping on attempt 1'
+            sleep 120
+          else
+            echo "cancel holder passed on attempt $GITHUB_RUN_ATTEMPT"
+            sleep 2
+          fi
+
+  never_started:
+    if: ${{ inputs.scenario == 'd' }}
+    needs: cancel_holder
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "never-started dependency released on attempt $GITHUB_RUN_ATTEMPT"
+
+  skip_probe:
+    if: ${{ inputs.enable_skip == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "conditional job ran on attempt $GITHUB_RUN_ATTEMPT"
+
+  collector_always:
+    if: ${{ always() && (inputs.scenario == 'a' || inputs.scenario == 'b' || inputs.scenario == 'c' || inputs.scenario == 'e' || inputs.scenario == 'control') }}
+    needs: [flaky, green, outputter]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write collection record
+        run: |
+          mkdir -p out
+          {
+            echo "run_attempt=$GITHUB_RUN_ATTEMPT"
+            echo "flaky_result=${{ needs.flaky.result }}"
+            echo "flaky_output=${{ needs.flaky.outputs.value }}"
+          } > out/collection.txt
+          cat out/collection.txt
+      - name: Upload attempt-qualified artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: collected-attempt-${{ github.run_attempt }}
+          path: out/collection.txt
+      - name: Upload unqualified artifact on first attempt only
+        if: ${{ github.run_attempt == 1 }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: collected
+          path: out/collection.txt
+
+  collector_dependent:
+    if: ${{ inputs.scenario == 'f' }}
+    needs: flaky
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "dependent collector ran on attempt $GITHUB_RUN_ATTEMPT"
+      - run: mkdir -p out && echo "dependent collector attempt=$GITHUB_RUN_ATTEMPT" > out/dependent.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dependent-attempt-${{ github.run_attempt }}
+          path: out/dependent.txt
+
+  aggregate:
+    if: ${{ always() }}
+    needs: [flaky, green, outputter, timeout_job, cancel_holder, never_started, skip_probe, collector_always, collector_dependent]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download current attempt artifact
+        id: download_current
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: collected-attempt-${{ github.run_attempt }}
+          path: downloads/current
+      - name: Download first attempt artifact
+        id: download_first
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: collected-attempt-1
+          path: downloads/first
+      - name: Download unqualified artifact
+        id: download_unqualified
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: collected
+          path: downloads/unqualified
+      - name: Print aggregate observation
+        run: |
+          {
+            echo "aggregate.run_attempt=$GITHUB_RUN_ATTEMPT"
+            echo "needs.flaky.result=${{ needs.flaky.result }}"
+            echo "needs.green.result=${{ needs.green.result }}"
+            echo "needs.outputter.result=${{ needs.outputter.result }}"
+            echo "needs.timeout_job.result=${{ needs.timeout_job.result }}"
+            echo "needs.cancel_holder.result=${{ needs.cancel_holder.result }}"
+            echo "needs.never_started.result=${{ needs.never_started.result }}"
+            echo "needs.skip_probe.result=${{ needs.skip_probe.result }}"
+            echo "needs.collector_always.result=${{ needs.collector_always.result }}"
+            echo "needs.collector_dependent.result=${{ needs.collector_dependent.result }}"
+            echo "needs.flaky.outputs.value=${{ needs.flaky.outputs.value }}"
+            echo "needs.outputter.outputs.value=${{ needs.outputter.outputs.value }}"
+            echo "download.current.outcome=${{ steps.download_current.outcome }}"
+            echo "download.first.outcome=${{ steps.download_first.outcome }}"
+            echo "download.unqualified.outcome=${{ steps.download_unqualified.outcome }}"
+            for path in downloads/current/collection.txt downloads/first/collection.txt downloads/unqualified/collection.txt; do
+              if [ -f "$path" ]; then
+                echo "artifact.$path=present"
+                sed 's/^/artifact-line:/' "$path"
+              else
+                echo "artifact.$path=absent"
+              fi
+            done
+          } | tee aggregate.txt
+      - name: Upload aggregate observation
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: aggregate-attempt-${{ github.run_attempt }}
+          path: aggregate.txt
